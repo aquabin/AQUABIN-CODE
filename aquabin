@@ -1,0 +1,168 @@
+#include <Servo.h>
+
+// ================= PIN DEFINITIONS =================
+
+// water sensors
+const int waterYellowPin = A0;   // halfway
+const int waterRedPin    = A1;   // full
+
+// gas sensor
+const int gasSensorPin = A3;     // analog read
+const int gasLED       = 7;      // blue LED
+
+// pump control
+const int pumpPin   = 6;         // pump via TIP31C / MOSFET
+const int switchPin = 10;        // manual switch
+
+// ultrasonic sensor
+const int trigPin = 9;
+const int echoPin = 8;
+
+// servo
+Servo myServo;
+const int servoPin = 11;
+
+// indicator LEDs
+const int greenLED  = 2;
+const int yellowLED = 3;
+const int redLED    = 4;
+
+// ================= THRESHOLDS =================
+int yellowThreshold = 500;   // halfway level
+int redThreshold    = 500;   // full level
+int gasThreshold    = 200;   // GAS THRESHOLD
+
+// ================= VARIABLES =================
+long duration;
+int distance;
+
+unsigned long noPresenceStart  = 0;
+unsigned long fullDetectedTime = 0;
+unsigned long lastBlinkTime    = 0;
+
+bool redLedState    = false;
+bool waitingToClose = false;
+bool fullDetected   = false;
+
+// ================= SETUP =================
+void setup() {
+  pinMode(waterYellowPin, INPUT);
+  pinMode(waterRedPin, INPUT);
+  pinMode(gasSensorPin, INPUT);
+  pinMode(gasLED, OUTPUT);
+
+  pinMode(pumpPin, OUTPUT);
+  pinMode(switchPin, INPUT_PULLUP);  // LOW when pressed
+
+  pinMode(trigPin, OUTPUT);
+  pinMode(echoPin, INPUT);
+
+  pinMode(greenLED, OUTPUT);
+  pinMode(yellowLED, OUTPUT);
+  pinMode(redLED, OUTPUT);
+
+  myServo.attach(servoPin);
+  myServo.write(120);  // start closed
+
+  Serial.begin(9600);
+  Serial.println("System ready...");
+}
+
+// ================= LOOP =================
+void loop() {
+
+  // -------- water sensors --------
+  int waterYellow = analogRead(waterYellowPin);
+  int waterRed    = analogRead(waterRedPin);
+
+  bool isHalf = (waterYellow > yellowThreshold);
+  bool isFull = (waterRed > redThreshold);
+
+  // -------- gas sensor --------
+  int gasValue = analogRead(gasSensorPin);
+
+  // blue LED logic
+  if (gasValue >= gasThreshold) {
+    digitalWrite(gasLED, HIGH);
+  } else {
+    digitalWrite(gasLED, LOW);
+  }
+
+  // -------- pump control (manual) --------
+  bool switchState = digitalRead(switchPin) == LOW;
+  digitalWrite(pumpPin, switchState ? HIGH : LOW);
+
+  // -------- ultrasonic sensor --------
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+
+  duration = pulseIn(echoPin, HIGH, 20000);
+  distance = duration * 0.034 / 2;
+
+  // -------- servo + LED logic --------
+  if (isFull) {
+    if (!fullDetected) {
+      fullDetected = true;
+      fullDetectedTime = millis();
+      Serial.println("Tank FULL detected! Closing in 5 seconds...");
+    }
+
+    unsigned long timeSinceFull = millis() - fullDetectedTime;
+
+    digitalWrite(yellowLED, LOW);
+    digitalWrite(greenLED, LOW);
+
+    if (timeSinceFull < 5000) {
+      unsigned long blinkInterval = (timeSinceFull < 3000) ? 500 : 200;
+      if (millis() - lastBlinkTime >= blinkInterval) {
+        redLedState = !redLedState;
+        digitalWrite(redLED, redLedState);
+        lastBlinkTime = millis();
+      }
+    } else {
+      myServo.write(120);
+      digitalWrite(redLED, HIGH);
+      waitingToClose = false;
+    }
+
+  } else {
+    fullDetected = false;
+    digitalWrite(redLED, LOW);
+
+    if (isHalf) {
+      digitalWrite(yellowLED, HIGH);
+      digitalWrite(greenLED, LOW);
+    } else {
+      digitalWrite(yellowLED, LOW);
+      digitalWrite(greenLED, HIGH);
+    }
+
+    // ultrasonic-based opening
+    if (distance > 5 && distance <= 20) {
+      myServo.write(0);
+      waitingToClose = false;
+      Serial.println("Object detected -> Servo OPEN");
+    } else {
+      if (!waitingToClose) {
+        waitingToClose = true;
+        noPresenceStart = millis();
+      }
+      if (waitingToClose && millis() - noPresenceStart >= 10000) {
+        myServo.write(160);
+        waitingToClose = false;
+        Serial.println("No object -> Servo CLOSED after 10s delay");
+      }
+    }
+  }
+
+  // -------- status output --------
+  Serial.print("Yellow: "); Serial.print(waterYellow);
+  Serial.print(" | Red: "); Serial.print(waterRed);
+  Serial.print(" | Gas: "); Serial.print(gasValue);
+  Serial.print(" | Pump: "); Serial.println(switchState ? "ON" : "OFF");
+
+  delay(100);
+}
